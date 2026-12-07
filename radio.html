@@ -40,7 +40,7 @@ select,textarea,input{background:#10241f;border-color:#627b68}
 <div><label for="repeatCount">Liczba próśb o powtórzenie</label><div class="pill" id="repeatCount">0</div></div></div>
 <div class="toolbar" style="margin-top:12px"><button type="button" id="repeatSend">📻 Poproś o powtórzenie</button><button type="button" class="secondary" id="repeatMic">🎙️ Komenda głosowa</button><button type="button" class="secondary" id="repeatMicStop">■ Zatrzymaj mikrofon</button></div>
 <p id="repeatStatus" class="status small" aria-live="polite"></p></div><div id="receiveFields"></div></div>
-<div class="card hide" id="sender"><h2>🎙️ Nadawanie — jeden przycisk PTT</h2><p class="muted">Kliknij PTT, wypowiedz meldunek, kliknij ponownie, aby zakończyć. Program spróbuje równocześnie nagrać dźwięk i rozpoznać mowę.</p><button id="ptt" class="ptt">🎙️ PTT START</button><p id="pttStatus" class="status" aria-live="polite">Gotowy do nadawania</p><p id="timer" class="muted">00:00</p><audio id="playback" controls class="hide"></audio><p><a id="download" class="hide" style="color:#b4e9bb" download="radio-trainer.webm">Pobierz nagranie</a></p><label for="transcript">Twój meldunek (możesz poprawić błędy rozpoznawania mowy)</label><textarea id="transcript" spellcheck="false"></textarea><p class="muted small">Gdy rozpoznawanie mowy nie jest obsługiwane, PTT nadal może nagrywać, a meldunek możesz wpisać ręcznie. Dźwięk z rozpoznawania mowy może być przetwarzany przez usługę przeglądarki.</p></div>
+<div class="card hide" id="sender"><h2>🎙️ Nadawanie — jeden przycisk PTT</h2><p class="muted">Kliknij PTT, poczekaj na komunikat o gotowym mikrofonie, wypowiedz meldunek i kliknij ponownie, aby zakończyć.</p><label for="pttMode">Tryb mikrofonu</label><select id="pttMode"><option value="dictate">Rozpoznawanie mowy — zalecane na telefonie</option><option value="both">Nagranie + rozpoznawanie — jeśli obsługiwane</option><option value="record">Tylko nagranie dźwięku</option></select><p class="muted small">PTT mobilne: Android może nie obsługiwać jednocześnie nagrywania i rozpoznawania mowy. W trybie rozpoznawania tekst powstaje na żywo, bez zapisu dźwięku. Do rozpoznawania może być potrzebny internet.</p><button id="ptt" class="ptt">🎙️ PTT START</button><p id="pttStatus" class="status" aria-live="polite">Gotowy do nadawania</p><p id="timer" class="muted">00:00</p><audio id="playback" controls class="hide"></audio><p><a id="download" class="hide" style="color:#b4e9bb" download="radio-trainer.webm">Pobierz nagranie</a></p><label for="transcript">Twój meldunek (możesz poprawić błędy rozpoznawania mowy)</label><textarea id="transcript" spellcheck="false"></textarea><p id="speechStatus" class="status small" aria-live="polite"></p><p class="muted small">Gdy rozpoznawanie mowy nie jest obsługiwane, PTT nadal może nagrywać, a meldunek możesz wpisać ręcznie. Dźwięk z rozpoznawania mowy może być przetwarzany przez usługę przeglądarki.</p></div>
 <div class="card"><button id="grade">Sprawdź odpowiedź</button><div id="feedback" aria-live="polite"></div><details id="reference"><summary>Wzorcowe dane scenariusza (pokaż po sprawdzeniu)</summary><div id="referenceContent"></div></details></div></section>
 <section class="card"><h2>Historia wyników</h2><div id="history" class="muted"></div><p><button id="clear" class="secondary">Wyczyść historię</button></p></section><p class="muted small">Wyniki przechowywane lokalnie w przeglądarce. Nagrania nie są zapisywane w historii. Ocena jest regułowa i orientacyjna — nie jest to instruktor AI. Nie wprowadzaj rzeczywistych danych medycznych ani wojskowych.</p></main>
 <script>
@@ -268,8 +268,14 @@ $('speakerTest').onclick=()=>{
  $('audioStatus').textContent='Odtwarzanie testu głośnika…';speechSynthesis.speak(u);
 };
 function stopVoice(){stopRepeatRecognition();stopRadioEffects();cancelReceiveQueue();if('speechSynthesis'in window)window.speechSynthesis.cancel();utterance=null;$('listenStatus').textContent=''}
-function stopRecognition(){try{recognition?.stop()}catch{}recognition=null}
-function stopAudio(){if(recorder&&recorder.state==='recording')recorder.stop();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}audioMode('playback');clearInterval(clock);clock=null;$('ptt').classList.remove('on');$('ptt').textContent='🎙️ PTT START'}
+let pttRun=0,pttState='idle',pttMode='both',pttRestart=null,pttFinishTimer=null,pttFailures=0,pttCommitted='';
+function stopRecognition(){clearTimeout(pttRestart);clearTimeout(pttFinishTimer);const r=recognition;recognition=null;if(r)try{r.abort()}catch{}}
+function stopAudio(){
+ pttRun++;pttState='idle';stopRecognition();
+ if(recorder&&recorder.state==='recording')try{recorder.stop()}catch{}
+ recorder=null;releasePTTStream();timerStop();audioMode('playback');
+ $('ptt').disabled=false;$('pttMode').disabled=false;$('grade').disabled=false;$('ptt').classList.remove('on');$('ptt').textContent='🎙️ PTT START';$('speechStatus').textContent='';
+}
 function resetExercise(){stopVoice();stopRecognition();stopAudio();repeatReady=false;repeatRequests=0;$('repeatPanel').classList.add('hide');$('repeatStatus').textContent='';$('repeatCount').textContent='0';scenario=randomScenario();$('sessionInfo').textContent=`${session.mode==='receive'?'ODBIÓR':'NADAWANIE'} · ${session.lang==='pl'?'POLSKI':'ENGLISH'} · ${session.type.toUpperCase()}${session.mode==='receive'?' · JAKOŚĆ: '+({clean:'CZYSTA',interference:'ZAKŁÓCENIA',combat:'BOJOWA'}[session.quality]):''} · ${lastIndex+1}/${scenarioTotal()}`;$('instruction').textContent=session.mode==='receive'?'Wysłuchaj i uzupełnij tabelę':'Przeczytaj dane i nadaj meldunek';$('scenarioDisplay').textContent=session.mode==='receive'?'📻 Komunikat jest ukryty. Naciśnij „Odbierz komunikat”.':scenario.brief;$('hint').textContent=session.mode==='receive'?'Możesz słuchać ponownie. Zanotuj treść na kartce.':'Używaj nazw SIERRA–ECHO lub LINE 1–9. MGRS dyktuj alfabetem NATO i pojedynczymi cyframi. Rozpoznawanie może mylić słowa; sprawdź transkrypcję przed oceną.';$('receiver').classList.toggle('hide',session.mode!=='receive');$('sender').classList.toggle('hide',session.mode!=='transmit');$('feedback').replaceChildren();$('reference').open=false;$('reference').classList.add('hide');$('referenceContent').replaceChildren();$('transcript').value='';$('pttStatus').textContent='Gotowy do nadawania';$('timer').textContent='00:00';$('playback').classList.add('hide');$('download').classList.add('hide');const area=$('receiveFields');area.replaceChildren();const table=document.createElement('table');const head=document.createElement('tr');for(const t of ['Pole','Opis','Twoja odpowiedź']){const th=document.createElement('th');th.textContent=t;head.append(th)}table.append(head);keys().forEach((k,i)=>{const row=document.createElement('tr');const a=document.createElement('td');a.textContent=k;const b=document.createElement('td');b.textContent=descriptions()[i];const c=document.createElement('td');const input=document.createElement('input');input.id='field'+i;input.autocomplete='off';input.setAttribute('aria-label',k+' '+descriptions()[i]);c.append(input);row.append(a,b,c);table.append(row)});area.append(table)}
 function updateQualityChoice(){const receiving=$('mode').value==='receive';$('quality').disabled=!receiving;$('qualityWrap').classList.toggle('quality-inactive',!receiving);$('audioPanel').classList.toggle('quality-inactive',!receiving);$('qualityNote').textContent=receiving?'CZYSTA: trzask PTT · ZAKŁÓCENIA: szum i trzaski · BOJOWA: szum i odległe odgłosy.':'Opcja dostępna tylko w trybie ODBIÓR.'}
 $('mode').addEventListener('change',updateQualityChoice);updateQualityChoice();
@@ -686,8 +692,72 @@ function getValues(){if(session.mode==='receive')return keys().map((_,i)=>$('fie
 $('grade').onclick=()=>{const values=getValues(),out=$('feedback');out.replaceChildren();let correct=0,issues=0;values.forEach((v,i)=>{const good=sameMeaning(v,scenario.fields[i],i);if(good)correct++;else{issues++;const p=document.createElement('div');p.className='error';p.textContent=`${keys()[i]} — ${descriptions()[i]}: ${v.trim()?'Do weryfikacji':'Brak odpowiedzi'}. Wpisano: ${v.trim()||'—'} · Wzorzec: ${scenario.fields[i]}`;out.append(p)}});const score=Math.round(100*correct/values.length);const title=document.createElement('p');title.className='score';title.textContent=`Wynik: ${score}/100`;out.prepend(title);if(!issues){const ok=document.createElement('p');ok.className='success';ok.textContent='Nie wykryto błędów ani pozycji do weryfikacji.';out.append(ok)}const note=document.createElement('p');note.className='muted small';note.textContent='Ocena orientacyjna: poprawne parafrazy mogą wymagać weryfikacji. Błędne rozpoznanie mowy możesz poprawić ręcznie.';out.append(note);$('reference').classList.remove('hide');$('referenceContent').replaceChildren();scenario.fields.forEach((f,i)=>{const p=document.createElement('p');p.textContent=`${keys()[i]} — ${descriptions()[i]}: ${f}`;$('referenceContent').append(p)});try{const history=JSON.parse(localStorage.getItem('rt-v050-history')||'[]');history.unshift({date:new Date().toLocaleString(),mode:session.mode,lang:session.lang,type:session.type,score});localStorage.setItem('rt-v050-history',JSON.stringify(history.slice(0,20)))}catch{}renderHistory()};
 function renderHistory(){const el=$('history');el.replaceChildren();let records=[];try{records=JSON.parse(localStorage.getItem('rt-v050-history')||'[]')}catch{}if(!records.length){el.textContent='Brak prób w tej wersji.';return}records.forEach(r=>{const p=document.createElement('p');p.textContent=`${r.date} · ${r.mode==='receive'?'ODBIÓR':'NADAWANIE'} · ${r.lang.toUpperCase()} · ${r.type.toUpperCase()} · ${r.score}/100`;el.append(p)})}$('clear').onclick=()=>{if(confirm('Usunąć historię tej wersji?')){localStorage.removeItem('rt-v050-history');renderHistory()}};renderHistory();
 function timerStop(){clearInterval(clock);clock=null}
-function finishPTT(){if(recorder&&recorder.state==='recording')recorder.stop();stopRecognition();timerStop();$('ptt').classList.remove('on');$('ptt').textContent='🎙️ PTT START';$('pttStatus').textContent=speechProblem?`Nadawanie zakończone. ${speechProblem}`:'Nadawanie zakończone. Sprawdź tekst i odsłuchaj nagranie.';if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}audioMode('playback')}
-async function startPTT(){stopVoice();$('ptt').disabled=true;speechProblem='';transcriptFinal='';transcriptInterim='';$('transcript').value='';chunks=[];if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl=null}$('playback').classList.add('hide');$('download').classList.add('hide');try{if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined')throw Error('Brak obsługi nagrywania w tej przeglądarce lub przy otwieraniu pliku.');audioMode('play-and-record');stream=await navigator.mediaDevices.getUserMedia({audio:true});recorder=new MediaRecorder(stream,MediaRecorder.isTypeSupported('audio/webm')?{mimeType:'audio/webm'}:{});recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=()=>{const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});if(blob.size){audioUrl=URL.createObjectURL(blob);$('playback').src=audioUrl;$('playback').classList.remove('hide');$('download').href=audioUrl;$('download').download=blob.type.includes('mp4')?'radio-trainer.mp4':'radio-trainer.webm';$('download').classList.remove('hide')}};recorder.start();const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;if(SpeechRecognition){try{const r=new SpeechRecognition();recognition=r;r.lang=session.lang==='pl'?'pl-PL':'en-US';r.continuous=true;r.interimResults=true;r.onresult=e=>{let finals='',interim='';for(let i=0;i<e.results.length;i++){if(e.results[i].isFinal)finals+=e.results[i][0].transcript+' ';else interim+=e.results[i][0].transcript+' '}transcriptFinal=finals;transcriptInterim=interim;$('transcript').value=formatTranscript((finals+' '+interim).trim())};r.onerror=e=>{speechProblem='Rozpoznawanie mowy: '+e.error+'. Możesz wpisać tekst ręcznie.'};r.onend=()=>{if(recognition===r)recognition=null};r.start()}catch(e){speechProblem='Rozpoznawanie mowy niedostępne; wpisz tekst ręcznie.'}}else speechProblem='Przeglądarka nie obsługuje rozpoznawania mowy; wpisz tekst ręcznie.';started=Date.now();$('timer').textContent='00:00';clock=setInterval(()=>{$('timer').textContent=pad(Math.floor((Date.now()-started)/60000))+':'+pad(Math.floor((Date.now()-started)/1000)%60)},250);$('ptt').classList.add('on');$('ptt').textContent='■ PTT STOP';$('pttStatus').textContent='NADAWANIE — mikrofon aktywny'+(speechProblem?' · '+speechProblem:'');}catch(e){$('pttStatus').textContent='Nie udało się uruchomić mikrofonu: '+e.message;stopAudio()}finally{$('ptt').disabled=false}}
+function releasePTTStream(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
+function renderPTTTranscript(raw){
+ const text=raw.trim();if(text)$('transcript').value=formatTranscript(text)||text;
+}
+function completePTT(run){
+ if(run!==pttRun||pttState!=='finishing')return;
+ clearTimeout(pttRestart);clearTimeout(pttFinishTimer);const r=recognition;recognition=null;if(r)try{r.abort()}catch{}
+ releasePTTStream();audioMode('playback');pttState='idle';$('ptt').disabled=false;$('pttMode').disabled=false;$('grade').disabled=false;
+ $('pttStatus').textContent=pttMode==='record'?'Nagranie zakończone. Odsłuchaj je i wpisz tekst.':$('transcript').value.trim()?'Nadawanie zakończone. Sprawdź rozpoznany tekst.':'Nadawanie zakończone, ale nie rozpoznano mowy.';
+ if(pttMode!=='record'&&!$('transcript').value.trim())$('speechStatus').textContent=(speechProblem?speechProblem+' ':'')+'Jeśli używasz trybu łączonego, wybierz Rozpoznawanie mowy (bez nagrania). Sprawdź internet i uprawnienia mikrofonu. Możesz też użyć mikrofonu klawiatury.';
+}
+function finishPTT(){
+ if(pttState!=='active')return;const run=pttRun;pttState='finishing';timerStop();clearTimeout(pttRestart);
+ $('ptt').classList.remove('on');$('ptt').textContent='🎙️ PTT START';$('ptt').disabled=true;$('pttStatus').textContent='Kończę nadawanie — oczekiwanie na wynik rozpoznawania…';
+ if(recorder&&recorder.state==='recording')try{recorder.stop()}catch{}
+ if(recognition){pttFinishTimer=setTimeout(()=>completePTT(run),4500);try{recognition.stop()}catch{completePTT(run)}}else completePTT(run);
+}
+function startPTTRecognition(run){
+ if(run!==pttRun||!['starting','active'].includes(pttState))return;
+ const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!R){speechProblem='Ta przeglądarka nie obsługuje rozpoznawania mowy.';$('speechStatus').textContent=speechProblem;return}
+ let r;try{r=new R()}catch(e){speechProblem='Nie udało się uruchomić rozpoznawania.';$('speechStatus').textContent=speechProblem;return}
+ recognition=r;r.lang=session.lang==='pl'?'pl-PL':'en-US';r.continuous=true;r.interimResults=true;
+ let currentFinal='',currentInterim='',fatal=false,gotResult=false;
+ const valid=()=>run===pttRun&&recognition===r;
+ r.onstart=()=>{if(valid()){$('speechStatus').textContent='🎙️ Rozpoznawanie gotowe — mów teraz.';speechProblem=''}};
+ r.onaudiostart=()=>{if(valid())$('speechStatus').textContent='🎙️ Mikrofon słucha.'};
+ r.onresult=e=>{
+  if(!valid())return;currentFinal='';currentInterim='';
+  for(let i=0;i<e.results.length;i++){if(e.results[i].isFinal)currentFinal+=e.results[i][0].transcript+' ';else currentInterim+=e.results[i][0].transcript+' '}
+  gotResult=true;pttFailures=0;transcriptFinal=pttCommitted+currentFinal;transcriptInterim=currentInterim;renderPTTTranscript(transcriptFinal+transcriptInterim);$('speechStatus').textContent='✓ Rozpoznano mowę.';
+ };
+ r.onerror=e=>{
+  if(!valid())return;fatal=!['no-speech','aborted'].includes(e.error);
+  speechProblem='Rozpoznawanie mowy: '+e.error+'.';$('speechStatus').textContent=speechProblem;
+ };
+ r.onend=()=>{
+  if(!valid())return;recognition=null;pttCommitted+=(currentFinal||currentInterim);if(currentFinal&&currentInterim)pttCommitted+=currentInterim;
+  if(pttState==='finishing'){completePTT(run);return}
+  if(pttState!=='active'&&pttState!=='starting')return;
+  if(!gotResult)pttFailures++;
+  if(!fatal&&pttFailures<3){$('speechStatus').textContent='Wznawiam rozpoznawanie mowy…';pttRestart=setTimeout(()=>startPTTRecognition(run),350)}
+  else {$('speechStatus').textContent=(speechProblem||'Rozpoznawanie zatrzymało się.')+' Zakończ PTT i spróbuj ponownie.';if(pttMode==='dictate')finishPTT()}
+ };
+ try{r.start()}catch(e){recognition=null;speechProblem='Nie udało się uruchomić rozpoznawania: '+e.message;$('speechStatus').textContent=speechProblem}
+}
+function attachPTTRecorder(run,mediaStream){
+ const localRecorder=new MediaRecorder(mediaStream,MediaRecorder.isTypeSupported('audio/webm')?{mimeType:'audio/webm'}:{}),localChunks=[];
+ recorder=localRecorder;localRecorder.ondataavailable=e=>{if(e.data.size)localChunks.push(e.data)};
+ localRecorder.onstop=()=>{if(run!==pttRun)return;const blob=new Blob(localChunks,{type:localRecorder.mimeType||'audio/webm'});if(blob.size){if(audioUrl)URL.revokeObjectURL(audioUrl);audioUrl=URL.createObjectURL(blob);$('playback').src=audioUrl;$('playback').classList.remove('hide');$('download').href=audioUrl;$('download').download=blob.type.includes('mp4')?'radio-trainer.mp4':'radio-trainer.webm';$('download').classList.remove('hide')}};
+ localRecorder.start();
+}
+async function startPTT(){
+ if(pttState!=='idle')return;stopVoice();const run=++pttRun;pttState='starting';pttMode=$('pttMode').value;pttFailures=0;pttCommitted='';speechProblem='';transcriptFinal='';transcriptInterim='';$('transcript').value='';$('speechStatus').textContent='';
+ $('ptt').disabled=true;$('pttMode').disabled=true;$('grade').disabled=true;recorder=null;
+ if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl=null}$('playback').pause();$('playback').removeAttribute('src');$('playback').classList.add('hide');$('download').classList.add('hide');
+ try{
+  audioMode('play-and-record');
+  if(pttMode==='dictate'){startPTTRecognition(run);if(!recognition)throw Error(speechProblem||'Rozpoznawanie niedostępne.')}
+  else {if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined')throw Error('Brak obsługi nagrywania w przeglądarce.');const media=await navigator.mediaDevices.getUserMedia({audio:true});if(run!==pttRun){media.getTracks().forEach(t=>t.stop());return}stream=media;attachPTTRecorder(run,media);if(pttMode==='both')startPTTRecognition(run)}
+  if(run!==pttRun)return;pttState='active';started=Date.now();$('timer').textContent='00:00';clock=setInterval(()=>{$('timer').textContent=pad(Math.floor((Date.now()-started)/60000))+':'+pad(Math.floor((Date.now()-started)/1000)%60)},250);
+  $('ptt').classList.add('on');$('ptt').textContent='■ PTT STOP';$('pttStatus').textContent=pttMode==='dictate'?'NADAWANIE — rozpoznawanie mowy':pttMode==='both'?'NADAWANIE — nagranie + rozpoznawanie':'NADAWANIE — nagrywanie';
+ }catch(e){if(run===pttRun){stopAudio();$('pttStatus').textContent='Nie udało się uruchomić mikrofonu: '+e.message}}
+ finally{if(run===pttRun)$('ptt').disabled=false}
+}
+$('pttMode').value=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)?'dictate':'both';
 $('playback').addEventListener('play',()=>audioMode('playback'));
-$('ptt').onclick=()=>{if(recorder?.state==='recording')finishPTT();else startPTT()};window.addEventListener('pagehide',()=>{stopVoice();stopRecognition();stopAudio();if(audioUrl)URL.revokeObjectURL(audioUrl)});
+$('ptt').onclick=()=>{if(pttState==='active')finishPTT();else if(pttState==='idle')startPTT()};window.addEventListener('pagehide',()=>{stopVoice();stopRecognition();stopAudio();if(audioUrl)URL.revokeObjectURL(audioUrl)});
 </script></body></html>
